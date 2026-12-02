@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/CommissionCalc.Api/CommissionCalc.Api.csproj" />
+    <Project Path="src/CommissionCalc.Application/CommissionCalc.Application.csproj" />
+    <Project Path="src/CommissionCalc.Domain/CommissionCalc.Domain.csproj" />
+    <Project Path="src/CommissionCalc.Infrastructure/CommissionCalc.Infrastructure.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/CommissionCalc.IntegrationTests/CommissionCalc.IntegrationTests.csproj" />
+    <Project Path="tests/CommissionCalc.UnitTests/CommissionCalc.UnitTests.csproj" />
+  </Folder>
+</Solution>

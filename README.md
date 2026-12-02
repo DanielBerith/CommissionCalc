@@ -5,8 +5,9 @@ deals are recorded with their amount, close date and a split between reps. Each 
 run that produces a statement per rep. A month can be run again as often as needed until it is locked.
 Refunds on deals from a locked month create clawbacks in the month of the refund.
 
-Backend only: a .NET 10 minimal API with EF Core and SQLite, split into Domain, Application,
-Infrastructure and Api projects, with xUnit unit and integration tests.
+Backend only: a TypeScript HTTP API on Node.js with Fastify, Drizzle ORM and SQLite
+(better-sqlite3), split into domain, application, infrastructure and api layers, with Vitest
+unit and integration tests.
 
 ## How commission is worked out
 
@@ -104,10 +105,10 @@ less clawbacks of 116.70 for D-1002; net 683.30.
 
   Locking makes the statements final. After that, the month takes no new deals, changes, voids, refunds
   dated in it, plan assignments or runs.
-- **Concurrency**: deal changes, refunds, runs, locks and plan assignments hold the database write lock
-  from their first read to their commit. A deal therefore cannot slip into a month between its last run
-  and its lock, and refunds made at the same moment cannot return more than the deal. Updates also carry
-  a version, so two changes to the same record cannot both succeed.
+- **Concurrency**: every write runs in one SQLite transaction that takes the write lock before it
+  reads. A deal therefore cannot slip into a month between its last run and its lock, and refunds
+  made at the same moment cannot return more than the deal. Every record also has a version number,
+  and saving a stale copy returns `409 Conflict`.
 - **Audit trail**: every insert, update and delete is written to an audit table in the same transaction.
   Each entry records:
   - the changed values, including deal splits, refunds and plan assignments;
@@ -116,13 +117,13 @@ less clawbacks of 116.70 for D-1002; net 683.30.
 
   Status changes are summarised as "Status changed from X to Y". Entity types are the class names, such as
   `CommissionPeriod`, `CommissionStatement`, `Deal`, `DealSplit`, `Refund` and `Clawback`.
-- **Domain events**, dispatched after the transaction commits to any registered
-  `IDomainEventHandler<TEvent>`:
+- **Domain events**, published after the transaction commits to any handler registered on the
+  event dispatcher:
   - `PeriodCalculated`, with the run number and totals;
   - `PeriodLocked`;
   - `ClawbackCreated`.
 
-  No handlers are registered yet; they are the hook for the features below.
+  The server only logs them; they are the hook for the features below.
 - **Lists**: every list endpoint supports filters plus `page` and `pageSize` (max 100). Each returns
   `items`, `page`, `pageSize`, `totalCount`, `totalPages`, `hasPreviousPage` and `hasNextPage`.
 - **Seed data**, relative to the current month (M), covering each case above:
@@ -157,39 +158,41 @@ people who run and lock months, assign plans and record refunds.
 
 ## Requirements
 
-- .NET 10 SDK (10.0.100 or later)
+- Node.js 22 or later, with npm
 
 ## Build, run and test
 
 From the repository root:
 
 ```bash
-dotnet build
-dotnet test
-dotnet run --project src/CommissionCalc.Api --launch-profile http
+npm install
+npm run build
+npm test
+npm start
 ```
 
-The API listens on `http://localhost:5087`. On start-up it:
+`npm test` runs the unit and integration tests; `npm run test:unit` and
+`npm run test:integration` run one group, and `npm run typecheck` checks the types of the
+source and the tests. `npm run dev` starts the API from the TypeScript sources without a build.
 
-- applies the EF Core migrations to a SQLite file named `commissioncalc.db`, created in
-  `src/CommissionCalc.Api` when started with `dotnet run`;
-- loads the seed data if the database is empty.
+The API listens on `http://localhost:5087`. On start-up it applies the migrations in `drizzle/`
+to a SQLite file named `commissioncalc.db` in the current folder, then loads the seed data if the
+database is empty, with months relative to the current one. Delete the file to start over.
 
-Delete the file to start over. The OpenAPI document is at `http://localhost:5087/openapi/v1.json`.
+Settings are read from environment variables:
 
-Settings in `src/CommissionCalc.Api/appsettings.json`:
-
-| Setting | Default | Meaning |
+| Variable | Default | Meaning |
 | --- | --- | --- |
-| `ConnectionStrings:CommissionCalc` | `Data Source=commissioncalc.db` | SQLite database file |
-| `Database:ApplyMigrations` | `true` | Apply migrations on start-up |
-| `Database:SeedSampleData` | `true` | Load sample data into an empty database |
+| `PORT` | `5087` | Port to listen on |
+| `HOST` | `127.0.0.1` | Address to listen on |
+| `DATABASE_PATH` | `commissioncalc.db` | SQLite database file |
+| `SEED_SAMPLE_DATA` | `true` | Load sample data into an empty database |
+| `LOG_LEVEL` | `info` | Log level (`fatal`, `error`, `warn`, `info`, `debug`) |
 
-To add a migration after changing the model:
+To add a migration after changing `src/infrastructure/persistence/schema.ts`:
 
 ```bash
-dotnet tool restore
-dotnet ef migrations add <Name> -p src/CommissionCalc.Infrastructure -s src/CommissionCalc.Api -o Persistence/Migrations
+npm run db:generate
 ```
 
 ## Example requests
@@ -290,13 +293,14 @@ Errors use problem details:
 
 ```
 src/
-  CommissionCalc.Domain          Plans and tiers, reps, deals and refunds, clawbacks, periods, statements, the calculators
-  CommissionCalc.Application     Use cases, validation, paging, DTOs
-  CommissionCalc.Infrastructure  EF Core context, audit trail, event dispatch, migrations, seed data
-  CommissionCalc.Api             Minimal API endpoints and error mapping
-tests/
-  CommissionCalc.UnitTests         Domain, calculation and validation rules, no database
-  CommissionCalc.IntegrationTests  The HTTP API against a real SQLite database, including concurrent requests
+  domain/          Plans and tiers, reps, deals and refunds, clawbacks, periods, statements, the calculators
+  application/     Use cases, request validation, paging, DTOs, repository ports
+  infrastructure/  Drizzle schema and repositories, change tracking with audit, events, seed data
+  api/             Fastify routes, error mapping, settings, server start-up
+drizzle/           Generated SQL migrations
+test/
+  unit/            Domain, calculation and validation rules, no database
+  integration/     The HTTP API against an in-memory SQLite database, including concurrent requests
 ```
 
 The calculations live in plain classes without database access:
@@ -307,8 +311,8 @@ The calculations live in plain classes without database access:
 - `ClawbackCalculator` works out what each rep gives back for a refund;
 - `CommissionPeriod` holds the run and lock rules.
 
-Endpoints only bind the request and call an application service. Times come from `TimeProvider`, so
-tests use a fake clock.
+Routes only read the request and call an application service. Times come from a `Clock`, so
+tests use a manual clock.
 
 ## License
 
